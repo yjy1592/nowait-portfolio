@@ -20,7 +20,10 @@ export default function AuthPage() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!localStorage.getItem('nowait_token')) return;
+    // accessToken은 httpOnly 쿠키라 JS로 못 읽는다. nowait_user는 토큰이 아니라
+    // 화면 표시용 캐시일 뿐이라, "로그인된 것 같으면 리다이렉트"하는 용도로만 쓴다.
+    // 실제 인증 여부는 각 API 호출이 401을 반환하는지로 서버가 최종 판단한다.
+    if (!localStorage.getItem('nowait_user')) return;
     navigate('/', { replace: true });
   }, [navigate]);
 
@@ -42,6 +45,7 @@ export default function AuthPage() {
       const response = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include', // accessToken/refreshToken 쿠키를 응답에서 받아 저장하려면 필요
         body: JSON.stringify({ email, password }),
       });
 
@@ -50,14 +54,13 @@ export default function AuthPage() {
         return;
       }
 
+      // accessToken은 body에 없다 — httpOnly 쿠키로만 내려온다 (XSS 시 탈취 방지).
       const data = await response.json() as {
-        accessToken: string;
         userId: number;
         email: string;
         name: string;
         role: UserRole;
       };
-      localStorage.setItem('nowait_token', data.accessToken);
       localStorage.setItem('nowait_user', JSON.stringify({
         id: data.userId,
         email: data.email,

@@ -19,7 +19,6 @@ import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -28,8 +27,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AuthController {
 
+  private static final String ACCESS_COOKIE = "accessToken";
+  private static final String ACCESS_COOKIE_PATH = "/";
   private static final String REFRESH_COOKIE = "refreshToken";
-  private static final String COOKIE_PATH = "/api/v1/auth";
+  private static final String REFRESH_COOKIE_PATH = "/api/v1/auth";
 
   private final AuthService authService;
   private final JwtTokenProvider jwtTokenProvider;
@@ -56,6 +57,8 @@ public class AuthController {
   public ResponseEntity<TokenResponse> login(@Valid @RequestBody LoginRequest request) {
     LoginResult result = authService.login(request);
     return ResponseEntity.ok()
+        .header(HttpHeaders.SET_COOKIE, buildAccessCookie(result.accessToken(),
+            jwtTokenProvider.getAccessTokenValiditySeconds()).toString())
         .header(HttpHeaders.SET_COOKIE, buildRefreshCookie(result.refreshToken(),
             jwtTokenProvider.getRefreshTokenValiditySeconds()).toString())
         .body(result.body());
@@ -63,7 +66,7 @@ public class AuthController {
 
   /**
    * Refresh Rotation. 쿠키의 refreshToken을 읽어 새 Access + 새 Refresh 발급.
-   * 새 Refresh는 Set-Cookie로 덮어쓰고, 새 Access는 body로 반환.
+   * 둘 다 Set-Cookie로 덮어쓰고, body에는 토큰 원문을 담지 않는다(XSS 시 탈취 방지).
    */
   @PostMapping("/refresh")
   public ResponseEntity<TokenResponse> refresh(HttpServletRequest request) {
@@ -75,28 +78,39 @@ public class AuthController {
 
     // 이름은 토큰에 안 들어가 있어 body 채우려면 추가 조회가 필요 — 일단 최소 정보만 반환.
     TokenResponse body = TokenResponse.bearer(
-        result.accessToken(), userId, email, null, jwtTokenProvider.getRole(result.accessToken()));
+        userId, email, null, jwtTokenProvider.getRole(result.accessToken()));
 
     return ResponseEntity.ok()
+        .header(HttpHeaders.SET_COOKIE, buildAccessCookie(result.accessToken(),
+            jwtTokenProvider.getAccessTokenValiditySeconds()).toString())
         .header(HttpHeaders.SET_COOKIE, buildRefreshCookie(result.refreshToken(),
             jwtTokenProvider.getRefreshTokenValiditySeconds()).toString())
         .body(body);
   }
 
   /**
-   * 로그아웃. Access(헤더)는 블랙리스트, Refresh(쿠키)는 Redis 삭제 + 쿠키 만료.
+   * 로그아웃. Access(쿠키)는 블랙리스트, Refresh(쿠키)는 Redis 삭제 + 두 쿠키 만료.
    */
   @PostMapping("/logout")
-  public ResponseEntity<Void> logout(
-      @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-      HttpServletRequest request) {
-    String accessToken = stripBearer(authorization);
+  public ResponseEntity<Void> logout(HttpServletRequest request) {
+    String accessToken = readAccessCookie(request);
     String refreshToken = readRefreshCookie(request);
 
     authService.logout(accessToken, refreshToken);
 
     return ResponseEntity.noContent()
+        .header(HttpHeaders.SET_COOKIE, buildAccessCookie("", 0).toString())
         .header(HttpHeaders.SET_COOKIE, buildRefreshCookie("", 0).toString())
+        .build();
+  }
+
+  private ResponseCookie buildAccessCookie(String value, long maxAgeSeconds) {
+    return ResponseCookie.from(ACCESS_COOKIE, value)
+        .httpOnly(true)
+        .secure(cookieSecure)
+        .sameSite(cookieSameSite)
+        .path(ACCESS_COOKIE_PATH)
+        .maxAge(maxAgeSeconds)
         .build();
   }
 
@@ -105,29 +119,27 @@ public class AuthController {
         .httpOnly(true)
         .secure(cookieSecure)
         .sameSite(cookieSameSite)
-        .path(COOKIE_PATH)
+        .path(REFRESH_COOKIE_PATH)
         .maxAge(maxAgeSeconds)
         .build();
   }
 
+  private String readAccessCookie(HttpServletRequest request) {
+    return readCookie(request, ACCESS_COOKIE);
+  }
+
   private String readRefreshCookie(HttpServletRequest request) {
+    return readCookie(request, REFRESH_COOKIE);
+  }
+
+  private String readCookie(HttpServletRequest request, String name) {
     Cookie[] cookies = request.getCookies();
     if (cookies == null)
       return null;
     for (Cookie c : cookies) {
-      if (REFRESH_COOKIE.equals(c.getName())) {
+      if (name.equals(c.getName())) {
         return c.getValue();
       }
-    }
-    return null;
-  }
-
-  private String stripBearer(String authorization) {
-    if (authorization == null)
-      return null;
-    String prefix = "Bearer ";
-    if (authorization.startsWith(prefix)) {
-      return authorization.substring(prefix.length());
     }
     return null;
   }

@@ -4,6 +4,7 @@ import com.nowait.domain.user.type.UserRole;
 import com.nowait.global.security.principal.CustomUserDetails;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final String HEADER = "Authorization";
     private static final String PREFIX = "Bearer ";
+    private static final String ACCESS_COOKIE = "accessToken";
 
     private final JwtTokenProvider tokenProvider;
     private final TokenBlacklist tokenBlacklist;
@@ -59,6 +61,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String bearer = request.getHeader(HEADER);
         if (StringUtils.hasText(bearer) && bearer.startsWith(PREFIX)) {
             return bearer.substring(PREFIX.length());
+        }
+
+        Cookie[] cookies = request.getCookies();
+        if (cookies != null) {
+            for (Cookie cookie : cookies) {
+                if (ACCESS_COOKIE.equals(cookie.getName()) && StringUtils.hasText(cookie.getValue())) {
+                    return cookie.getValue();
+                }
+            }
         }
         return null;
     }

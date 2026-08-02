@@ -92,8 +92,8 @@ public class AuthService {
     log.info("User logged in. userId={}", user.getId());
 
     TokenResponse body = TokenResponse.bearer(
-        accessToken, user.getId(), user.getEmail(), user.getName(), user.getRole());
-    return new LoginResult(body, refreshToken);
+        user.getId(), user.getEmail(), user.getName(), user.getRole());
+    return new LoginResult(accessToken, body, refreshToken);
   }
 
   /**
@@ -155,7 +155,7 @@ public class AuthService {
     }
   }
 
-  public record LoginResult(TokenResponse body, String refreshToken) {}
+  public record LoginResult(String accessToken, TokenResponse body, String refreshToken) {}
 
   public record RefreshResult(String accessToken, String refreshToken) {}
 }
