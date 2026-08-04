@@ -57,6 +57,12 @@ public class WaitingMetrics {
   private Counter workerPersistSuccess;
   private Counter workerPersistFailure;
   private Counter dlqIn;
+  private Counter workerBatchProcessed;
+  private Counter workerBatchFallback;
+  private Counter workerBatchFailed;
+  private Counter workerIdempotentSkip;
+  private Counter workerRecoveredInflight;
+  private Counter workerRecoverSkippedExisting;
   private Timer persistLag;
 
   @PostConstruct
@@ -80,6 +86,21 @@ public class WaitingMetrics {
     workerPersistSuccess = meterRegistry.counter("nowait.worker.persist.success");
     workerPersistFailure = meterRegistry.counter("nowait.worker.persist.failure");
     dlqIn = meterRegistry.counter("nowait.worker.dlq.in");
+    // Worker 청크 배치 처리 전/후 비교용 (low-cardinality, 라벨 없음)
+    //   batch.processed : 청크 배치 경로로 성공 반영된 토큰 수
+    //   batch.fallback  : 배치 실패로 단건 처리로 폴백된 청크 수
+    //   batch.failed    : 폴백에서도 끝내 실패해 dead-letter 된 토큰 수
+    workerBatchProcessed = meterRegistry.counter("nowait.worker.batch.processed");
+    workerBatchFallback = meterRegistry.counter("nowait.worker.batch.fallback");
+    workerBatchFailed = meterRegistry.counter("nowait.worker.batch.failed");
+    // Worker 멱등성 보완 (at-least-once 중복 처리 관측용, low-cardinality)
+    //   idempotent.skip            : 같은 waitingToken 이 이미 DB 에 있어(동시 처리 UNIQUE 충돌)
+    //                                중복 INSERT 를 멱등 성공으로 처리한 횟수 (DLQ 회피)
+    //   recovered.inflight         : 재기동 시 in-flight 토큰을 pending 으로 복구한 횟수
+    //   recover.skipped.existing   : 이미 DB 에 저장된 토큰이라 복구하지 않고 제거한 횟수
+    workerIdempotentSkip = meterRegistry.counter("nowait.worker.idempotent.skip");
+    workerRecoveredInflight = meterRegistry.counter("nowait.worker.recovered.inflight");
+    workerRecoverSkippedExisting = meterRegistry.counter("nowait.worker.recover.skipped.existing");
     persistLag = Timer.builder("nowait.worker.persist.lag")
         .description("Redis->DB 비동기 저장 지연")
         .publishPercentileHistogram()
@@ -101,8 +122,22 @@ public class WaitingMetrics {
   /*
    * BusinessException 발생 시 호출. ErrorCode 별로 적절한 카운터에 분배한다.
    * 수용 초과/중복은 정상 비즈니스 결과 → 실패 카운터 증가 X.
+   *
+   * nowait_waiting_register_rejected_total{reason="<ERROR_CODE>"}:
+   *   k6 가 보는 등록 4xx 응답을 "백엔드 비즈니스 거절 사유"별로 분해하기 위한 태그 카운터.
+   *   기존 카운터(capacity_full/duplicate/failure)만으로는 집계되지 않던 사유
+   *   (영업시간 외/휴무일/미오픈/세션 미수신 등)까지 모두 reason 라벨로 분리해
+   *   "k6 4xx 가 왜 발생하는지" Grafana 에서 설명 가능하게 한다.
+   *   ⚠️ reason 라벨은 반드시 ErrorCode enum(code.name())만 사용한다.
+   *      자유 형식 예외 메시지를 라벨로 쓰면 Prometheus 라벨 카디널리티가 폭발한다.
    */
   public void registerRejected(ErrorCode code) {
+    // (신규) 모든 비즈니스 거절을 사유별로 집계 — k6 4xx 분해용
+    meterRegistry.counter("nowait.waiting.register.rejected", "reason", code.name())
+        .increment();
+
+    // (기존) Grafana 패널/알림 룰 호환을 위해 사유별 전용 카운터도 그대로 유지.
+    //        일부 이벤트가 신규 태그 카운터와 기존 카운터에 모두 잡히는 것은 의도된 동작이다.
     if (code == ErrorCode.WAITING_COUNT_EXCEEDED) {
       capacityFull.increment();
     } else if (code == ErrorCode.DUPLICATE_WAITING) {
@@ -110,7 +145,8 @@ public class WaitingMetrics {
     } else if (code == ErrorCode.INTERNAL_SERVER_ERROR) {
       registerFailure.increment();
     }
-    // 그 외(영업시간/휴무일/미오픈 등)는 정상적인 비즈니스 거절 → 집계하지 않음
+    // 그 외(영업시간/휴무일/미오픈 등)는 정상적인 비즈니스 거절 → 기존 실패/전용 카운터엔 집계 X
+    // (단, 위 신규 rejected_total{reason=...} 에는 항상 잡힌다)
   }
 
   /* 비즈니스 예외가 아닌 예기치 못한 시스템 실패 (Redis 장애 등) */
@@ -143,6 +179,38 @@ public class WaitingMetrics {
 
   public void deadLettered() {
     dlqIn.increment();
+  }
+
+  /* 청크 배치 경로로 성공 반영된 토큰 수 (한 청크 성공 시 청크 크기만큼 증가) */
+  public void batchProcessed(int count) {
+    if (count > 0) {
+      workerBatchProcessed.increment(count);
+    }
+  }
+
+  /* 배치 실패로 단건 처리로 폴백된 청크 1건 */
+  public void batchFellBack() {
+    workerBatchFallback.increment();
+  }
+
+  /* 폴백에서도 끝내 실패해 dead-letter 된 토큰 1건 */
+  public void batchFailed() {
+    workerBatchFailed.increment();
+  }
+
+  /* 같은 waitingToken 이 이미 DB 에 존재 → 중복 INSERT 를 멱등 성공으로 처리(DLQ 회피) */
+  public void idempotentDuplicateSkipped() {
+    workerIdempotentSkip.increment();
+  }
+
+  /* 재기동 시 in-flight 토큰을 pending 으로 복구 */
+  public void recoveredInflight() {
+    workerRecoveredInflight.increment();
+  }
+
+  /* 이미 DB 에 저장된 토큰이라 복구하지 않고 processing 에서 제거 */
+  public void recoverSkippedExisting() {
+    workerRecoverSkippedExisting.increment();
   }
 
   /* ===== gauge 헬퍼 ===== */
