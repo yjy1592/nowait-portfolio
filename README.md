@@ -16,6 +16,20 @@
 
 ---
 
+> ### 🔍 이 Fork에서의 개인 기여 (포트폴리오)
+>
+> 이 레포는 [team6-nowait-app](https://github.com/CLD-05/team6-nowait-app) 팀 프로젝트를 fork해서, 프로젝트 종료 후 개인적으로 보안 점검을 하며 발견한 문제를 수정한 기록입니다. 아래 내용은 팀 전체 작업이 아니라 이 fork에서 개인적으로 진행한 부분입니다.
+>
+> | 발견한 문제 | 원인 | 조치 |
+> |---|---|---|
+> | JWT accessToken이 localStorage + 응답 body에 노출 | XSS 발생 시 스크립트가 토큰을 직접 읽어 탈취 가능 | accessToken/refreshToken을 httpOnly 쿠키로 전환, 응답 body에서 토큰 원문 제거 — [`fix/jwt-httponly-cookie`](https://github.com/yjy1592/nowait-portfolio/tree/fix/jwt-httponly-cookie) |
+> | prod 배포 설정에 쿠키/CORS 환경변수 누락 | 코드는 쿠키 기반으로 고쳤는데 배포 설정(`COOKIE_SECURE`/`COOKIE_SAME_SITE`/`CORS_ALLOWED_ORIGINS`)이 안 따라가서, 배포하면 애플리케이션 기본값(약한 설정)이 그대로 적용될 뻔함 | prod values에 3개 값 명시 — [nowait-portfolio-config](https://github.com/yjy1592/nowait-portfolio-config/tree/fix/jwt-httponly-cookie) |
+> | API가 CloudFront를 거치지 않고 ALB에 직접 노출 | `api.nowait.singleuser.cloud`가 Route53 alias로 ALB에 직결되어 있고 ALB 전용 보안그룹이 없어 `0.0.0.0/0` 전체 허용 상태였음. `/actuator/prometheus` 등이 브라우저 Network 탭에 보이는 그 도메인으로 그대로 도달 가능 | CloudFront IP 대역(Managed Prefix List)만 허용하는 ALB 보안그룹 추가 — [nowait-portfolio-infra](https://github.com/yjy1592/nowait-portfolio-infra/tree/fix/alb-cloudfront-only), Ingress에 연결 — [nowait-portfolio-config](https://github.com/yjy1592/nowait-portfolio-config/tree/fix/alb-cloudfront-only). **단, 프론트가 이미 만들어져 있던 CloudFront `/api/*` 라우팅을 안 쓰고 ALB를 직접 호출 중이라, 이 보안그룹을 적용하기 전에 프론트 API 호출 주소를 `nowait.singleuser.cloud`로 바꾸는 선행 작업이 필요함 (AWS 배포 권한이 없어 미실행 — 원인·해결 방향만 정리)** |
+>
+> 실제 AWS 배포·검증은 팀 인프라 접근 권한이 만료되어 진행하지 못했고, 코드/설정 수정까지만 완료한 상태입니다.
+
+---
+
 ## 📖 프로젝트 소개
 
 **NoWait**는 손님이 식당에 직접 방문하지 않아도 웨이팅을 등록하고, 예약 가능한 시간대를 선택할 수 있는 식당 예약·웨이팅 서비스입니다.
